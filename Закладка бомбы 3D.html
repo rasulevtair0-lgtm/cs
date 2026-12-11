@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Закладка бомбы 3D</title>
+<meta name="claude:search" content="Браузерный 3D-шутер от первого лица в духе Counter-Strike: режим закладки бомбы на пустынной карте против ботов CT, с мини-картой и таймером. Работает на чистом HTML, CSS и JavaScript.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:'Bebas Neue',Impact,'Arial Narrow',sans-serif;color:#fff;user-select:none}
+#game{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
+.hud{position:fixed;pointer-events:none;text-shadow:0 1px 4px #000;white-space:nowrap}
+.c{left:50%;transform:translateX(-50%);text-align:center}
+#score{top:10px;font-size:30px;letter-spacing:1px}
+#timer{top:44px;font-size:22px}
+#bomb{top:72px;font-size:20px;color:#ff7a5c;min-height:24px}
+#msg{top:26%;font-size:30px;min-height:36px;letter-spacing:1px}
+#hp{left:18px;bottom:14px;font-size:38px}
+#ammo{right:18px;bottom:14px;font-size:38px;text-align:right}
+#mini{position:fixed;top:12px;left:12px;border:1px solid #444;background:rgba(0,0,0,.35);pointer-events:none}
+#prog{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);width:240px;height:10px;border:1px solid #bbb;background:rgba(0,0,0,.5);display:none;pointer-events:none}
+#progbar{height:100%;width:0;background:#f2c14e}
+#dmg{position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 45%,rgba(200,0,0,.75) 100%)}
+.ov{position:fixed;inset:0;background:rgba(10,8,5,.82);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
+.ov h1{margin:0 0 14px;font-size:54px;letter-spacing:2px;color:#f2c14e}
+.ov p{margin:6px 0;color:#ddd;line-height:1.5;max-width:580px;font-family:Arial,sans-serif;font-size:16px}
+.ov button{margin-top:20px;padding:12px 32px;font-family:inherit;font-size:22px;letter-spacing:1px;background:#f2c14e;color:#111;border:0;border-radius:4px;cursor:pointer}
+#pause{cursor:pointer}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<canvas id="mini" width="180" height="180"></canvas>
+<div id="score" class="hud c"></div>
+<div id="timer" class="hud c"></div>
+<div id="bomb" class="hud c"></div>
+<div id="msg" class="hud c"></div>
+<div id="prog"><div id="progbar"></div></div>
+<div id="hp" class="hud"></div>
+<div id="ammo" class="hud"></div>
+<div id="dmg"></div>
+
+<div id="start" class="ov">
+  <h1>Закладка бомбы 3D</h1>
+  <p>Вы играете за террористов (T). Заложите бомбу на сайт A или B и защитите её до взрыва. Защитники (CT) мешают вам или обезвреживают бомбу. Первая команда, набравшая 6 побед, выигрывает матч.</p>
+  <p>WASD — движение, Shift — шаг, мышь или ← → — прицел</p>
+  <p>Пробел — полёт: удерживайте, чтобы взлететь. Топливо ограничено, в полёте можно перелетать стены.</p>
+  <p>ЛКМ — стрельба, R — перезарядка, удерживайте E на сайте — заложить бомбу</p>
+  <button id="startBtn">Начать</button>
+</div>
+<div id="pause" class="ov hidden"><h1>Пауза</h1><p>Нажмите, чтобы продолжить</p></div>
+<div id="over" class="ov hidden">
+  <h1 id="overTitle"></h1>
+  <p id="overText"></p>
+  <button id="again">Играть снова</button>
+</div>
+
+<script>
+// 0 — пол, 1 — песчаник, 2 — ящик
+const N=40;
+function genMap(){
+  const g=[];
+  for(let y=0;y<N;y++) g.push(new Array(N).fill(1));
+  const set=(x,y)=>{if(x>0&&y>0&&x<N-1&&y<N-1)g[y][x]=0;};
+  const rooms=[[2,31,8,37],[31,2,37,8],[2,2,10,10],[29,29,37,37]];
+  const center=r=>[(r[0]+r[2])>>1,(r[1]+r[3])>>1];
+  for(let t=0;t<400&&rooms.length<26;t++){
+    const w=4+Math.floor(Math.random()*5), h=4+Math.floor(Math.random()*5);
+    const x=1+Math.floor(Math.random()*(N-w-2)), y=1+Math.floor(Math.random()*(N-h-2));
+    const r=[x,y,x+w-1,y+h-1];
+    if(rooms.some(o=>r[0]<o[2]+3&&r[2]+3>o[0]&&r[1]<o[3]+3&&r[3]+3>o[1])) continue;
+    rooms.push(r);
+  }
+  for(const r of rooms) for(let y=r[1];y<=r[3];y++) for(let x=r[0];x<=r[2];x++) set(x,y);
+  const link=(a,b)=>{
+    const [ax,ay]=center(a), [bx,by]=center(b);
+    for(let x=Math.min(ax,bx);x<=Math.max(ax,bx);x++){set(x,ay);set(x,ay+1);}
+    for(let y=Math.min(ay,by);y<=Math.max(ay,by);y++){set(bx,y);set(bx+1,y);}
+  };
+  link(rooms[0],rooms[2]); link(rooms[2],rooms[1]); link(rooms[1],rooms[3]);
+  for(let i=4;i<rooms.length;i++){
+    const [ix,iy]=center(rooms[i]);
+    let best=0, bd=1e9;
+    for(let j=0;j<i;j++){const [jx,jy]=center(rooms[j]); const d=Math.hypot(ix-jx,iy-jy); if(d<bd){bd=d;best=j;}}
+    link(rooms[i],rooms[best]);
+  }
+  for(const r of rooms.slice(4)) for(let k=0;k<3;k++){
+    const x=r[0]+Math.floor(Math.random()*(r[2]-r[0]+1)), y=r[1]+Math.floor(Math.random()*(r[3]-r[1]+1));
+    if(g[y][x]===0) g[y][x]=2;
+  }
+  for(const [x,y] of [[3,3],[9,3],[3,9],[9,9],[30,30],[36,30],[30,36],[36,36]]) g[y][x]=2;
+  return g.map(r=>r.join(''));
+}
+const MAP=genMap();
+const MW=MAP[0].length, MH=MAP.length;
+const FOV=Math.PI/3, PLANE=Math.tan(FOV/2), COL=2;
+const SITES={A:{x:6.5,y:6.5,r:3.2},B:{x:33.5,y:33.5,r:3.2}};
+const T_SPAWN={x:4.5,y:34.5}, CT_SPAWN={x:34.5,y:4.5};
+
+const $=id=>document.getElementById(id);
+const cv=$('game'), ctx=cv.getContext('2d'), mini=$('mini'), mc=mini.getContext('2d');
+let W=0,H=0;
+function resize(){W=cv.width=innerWidth;H=cv.height=innerHeight;}
+addEventListener('resize',resize); resize();
+
+let AC=null, NB=null;
+function sound(kind,vol=1){
+  try{
+    AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+    if(!NB){NB=AC.createBuffer(1,AC.sampleRate,AC.sampleRate);const d=NB.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;}
+    const t=AC.currentTime, out=AC.createGain(), src=AC.createBufferSource(), flt=AC.createBiquadFilter();
+    src.buffer=NB; src.connect(flt); flt.connect(out); out.connect(AC.destination);
+    if(kind==='shot'){
+      flt.type='lowpass'; flt.frequency.setValueAtTime(3500,t); flt.frequency.exponentialRampToValueAtTime(300,t+0.2);
+      out.gain.setValueAtTime(0.9*vol,t); out.gain.exponentialRampToValueAtTime(0.001,t+0.22);
+      src.start(t); src.stop(t+0.25);
+      const o=AC.createOscillator(), g=AC.createGain();
+      o.frequency.setValueAtTime(140,t); o.frequency.exponentialRampToValueAtTime(40,t+0.12);
+      g.gain.setValueAtTime(0.7*vol,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.14);
+      o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t+0.15);
+    }else if(kind==='step'){
+      flt.type='bandpass'; flt.frequency.value=400+Math.random()*250; flt.Q.value=0.9;
+      out.gain.setValueAtTime(0.35*vol,t); out.gain.exponentialRampToValueAtTime(0.001,t+0.1);
+      src.start(t); src.stop(t+0.12);
+    }else{
+      flt.type='highpass'; flt.frequency.value=1800;
+      out.gain.setValueAtTime(0.0001,t);
+      const times=kind==='reload'?[0,0.7]:[0];
+      for(const dt of times){out.gain.setValueAtTime(0.6*vol,t+dt); out.gain.exponentialRampToValueAtTime(0.001,t+dt+0.04);}
+      src.start(t); src.stop(t+0.8);
+    }
+  }catch(e){}
+}
+function beep(f,d,type='square',v=0.05){
+  try{
+    AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+    const o=AC.createOscillator(),g=AC.createGain();
+    o.type=type; o.frequency.value=f; g.gain.value=v;
+    o.connect(g); g.connect(AC.destination);
+    g.gain.exponentialRampToValueAtTime(0.0001,AC.currentTime+d);
+    o.start(); o.stop(AC.currentTime+d);
+  }catch(e){}
+}
+
+// ---------- геометрия и помощники ----------
+const tile=(x,y)=>{const v=+(MAP[Math.floor(y)]||'')[Math.floor(x)];return Number.isNaN(v)?1:v;};
+const solid=(x,y)=>tile(x,y)!==0;
+const blocked=(x,y,r)=>solid(x-r,y-r)||solid(x+r,y-r)||solid(x-r,y+r)||solid(x+r,y+r);
+function move(e,dx,dy,r){
+  if(!blockedFor(e,e.x+dx,e.y,r)) e.x+=dx;
+  if(!blockedFor(e,e.x,e.y+dy,r)) e.y+=dy;
+}
+const blockedFor=(e,x,y,r)=>(e.alt||0)<1&&blocked(x,y,r);
+function flyUpdate(dt){
+  const floor=solid(P.x,P.y)?1:0;
+  const thrust=keys.Space&&P.fuel>0&&!P.dead&&G.phase==='play';
+  if(thrust){P.vz+=14*dt; P.fuel=Math.max(0,P.fuel-14*dt);}
+  P.vz=Math.max(-10,Math.min(7,P.vz-9*dt));
+  P.alt+=P.vz*dt;
+  if(P.alt<=floor){P.alt=floor;P.vz=0;}
+  if(P.alt>8){P.alt=8;P.vz=0;}
+  if(P.alt<=floor+0.01) P.fuel=Math.min(100,P.fuel+25*dt);
+}
+const ang=a=>{while(a>Math.PI)a-=2*Math.PI;while(a<-Math.PI)a+=2*Math.PI;return a;};
+const turnTo=(a,want,max)=>a+Math.max(-max,Math.min(max,ang(want-a)));
+function los(x0,y0,x1,y1){
+  const n=Math.ceil(Math.hypot(x1-x0,y1-y0)/0.1);
+  for(let i=1;i<n;i++){const t=i/n;if(solid(x0+(x1-x0)*t,y0+(y1-y0)*t))return false;}
+  return true;
+}
+function nearSite(x,y){
+  for(const k in SITES){const s=SITES[k];if(Math.hypot(x-s.x,y-s.y)<s.r)return k;}
+  return null;
+}
+// DDA: расстояние до стены вдоль луча (rx,ry)
+function cast(ox,oy,rx,ry){
+  let mx=Math.floor(ox), my=Math.floor(oy);
+  const ddx=Math.abs(1/rx), ddy=Math.abs(1/ry);
+  const sx=rx<0?-1:1, sy=ry<0?-1:1;
+  let sdx=rx<0?(ox-mx)*ddx:(mx+1-ox)*ddx;
+  let sdy=ry<0?(oy-my)*ddy:(my+1-oy)*ddy;
+  let side=0, type=1;
+  for(let i=0;i<80;i++){
+    if(sdx<sdy){sdx+=ddx;mx+=sx;side=0;}else{sdy+=ddy;my+=sy;side=1;}
+    const v=tile(mx,my); if(v){type=v;break;}
+  }
+  const d=side===0?(mx-ox+(1-sx)/2)/rx:(my-oy+(1-sy)/2)/ry;
+  const wx=side===0?oy+d*ry:ox+d*rx;
+  return {dist:Math.max(0.01,Math.abs(d)),side,type,wx:wx-Math.floor(wx)};
+}
+// BFS по клеткам: возвращает путь из центров клеток
+function bfs(sx,sy,tx,ty){
+  const key=(x,y)=>y*MW+x, prev=new Map([[key(sx,sy),null]]), q=[[sx,sy]];
+  const dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+  let found=false;
+  for(let i=0;i<q.length;i++){
+    const [x,y]=q[i];
+    if(x===tx&&y===ty){found=true;break;}
+    for(const [ax,ay] of dirs){
+      const nx=x+ax, ny=y+ay, k=key(nx,ny);
+      if(solid(nx+.5,ny+.5)||prev.has(k)) continue;
+      prev.set(k,[x,y]); q.push([nx,ny]);
+    }
+  }
+  if(!found) return [];
+  const path=[]; let cur=[tx,ty];
+  while(cur){path.unshift({x:cur[0]+.5,y:cur[1]+.5}); cur=prev.get(key(cur[0],cur[1]));}
+  return path;
+}
+
+// ---------- состояние ----------
+const G={phase:'start',t:0,tScore:0,ctScore:0,roundT:120,freeze:0,endT:0,msg:'',msgT:0,
+         hit:0,dmg:0,muzzle:0,plantProg:0,firing:false,lockUsed:false,paused:false,over:false};
+const bomb={planted:false,defused:false,timer:0,site:null,x:0,y:0,defuse:0,tick:0};
+let P=null, bots=[];
+const keys={};
+
+function setMsg(t,s){G.msg=t;G.msgT=s;}
+
+function resetRound(){
+  P={x:T_SPAWN.x,y:T_SPAWN.y,a:-Math.PI/4,hp:100,dead:false,ammo:30,res:90,reload:0,cd:0,recoil:0,bob:0,draw:0.6,stepAcc:0,alt:0,vz:0,fuel:100};
+  bots=[0,1,2,3,4,5,6,7,8,9].map(i=>({
+    x:CT_SPAWN.x-(i%4)*1.0, y:CT_SPAWN.y-1+Math.floor(i/4)*1.5, a:Math.PI, hp:100, alive:true,
+    site:i%2?'A':'B', path:[], goal:null, pt:0, cd:0, react:0, seen:0, lk:null, flash:0
+  }));
+  Object.assign(bomb,{planted:false,defused:false,timer:0,site:null,defuse:0,tick:0});
+  G.roundT=120; G.freeze=3; G.phase='freeze'; G.plantProg=0; G.endT=0;
+}
+function newMatch(){G.tScore=0;G.ctScore=0;G.over=false;resetRound();}
+
+function startReload(){if(P&&!P.dead&&P.ammo<30&&P.res>0&&P.reload<=0){P.reload=1.8;sound('reload');}}
+function damagePlayer(n){
+  P.hp=Math.max(0,P.hp-n); G.dmg=1;
+  if(P.hp<=0&&!P.dead){P.dead=true;setMsg('Вы погибли',3);}
+}
+
+// ---------- ввод ----------
+addEventListener('keydown',e=>{
+  keys[e.code]=true;
+  if(e.code==='KeyR') startReload();
+  if(e.code==='Space'||e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+cv.addEventListener('mousedown',e=>{if(e.button===0)G.firing=true;});
+addEventListener('mouseup',()=>{G.firing=false;});
+addEventListener('mousemove',e=>{if(P&&document.pointerLockElement===cv)P.a+=e.movementX*0.0025;});
+
+const lockPointer=()=>{try{const p=cv.requestPointerLock();if(p&&p.catch)p.catch(()=>{});}catch(e){}};
+$('startBtn').onclick=()=>{$('start').classList.add('hidden');newMatch();lockPointer();};
+$('again').onclick=()=>{$('over').classList.add('hidden');newMatch();lockPointer();};
+$('pause').onclick=lockPointer;
+document.addEventListener('pointerlockchange',()=>{
+  if(document.pointerLockElement===cv){
+    G.lockUsed=true; G.paused=false; $('pause').classList.add('hidden');
+  }else if(G.lockUsed&&G.phase!=='start'&&G.phase!=='over'){
+    G.paused=true; for(const k in keys)keys[k]=false; G.firing=false;
+    $('pause').classList.remove('hidden');
+  }
+});
+
+// ---------- игрок ----------
+function playerMove(dt){
+  const f=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0);
+  const s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+  if(!f&&!s) return;
+  const sp=(keys.ShiftLeft?1.6:3.2)*dt, k=sp/Math.hypot(f,s);
+  const c=Math.cos(P.a), sn=Math.sin(P.a);
+  move(P,(c*f-sn*s)*k,(sn*f+c*s)*k,0.22);
+  P.bob+=dt*9; P.stepAcc+=dt; if(P.stepAcc>(keys.ShiftLeft?0.7:0.45)){P.stepAcc=0;sound('step');}
+}
+function plantLogic(dt){
+  const site=nearSite(P.x,P.y);
+  if(!bomb.planted&&site&&keys.KeyE&&P.alt<0.05){
+    G.plantProg+=dt/3;
+    if(G.plantProg>=1) plant(site);
+  } else G.plantProg=0;
+}
+function plant(k){
+  bomb.planted=true; bomb.site=k; bomb.x=SITES[k].x; bomb.y=SITES[k].y; bomb.timer=40; G.plantProg=0;
+  setMsg('Бомба заложена на сайте '+k+'!',3); beep(260,0.5,'square',0.1);
+}
+function fire(){
+  if(P.cd>0||P.reload>0||G.phase!=='play') return;
+  if(P.ammo<=0){startReload();return;}
+  P.ammo--; P.cd=0.12; P.recoil=1; G.muzzle=1; sound('shot');
+  const a=P.a+(Math.random()-0.5)*0.03, dx=Math.cos(a), dy=Math.sin(a);
+  let best=null, bestD=cast(P.x,P.y,dx,dy).dist;
+  for(const b of bots){
+    if(!b.alive) continue;
+    const sx=b.x-P.x, sy=b.y-P.y, along=sx*dx+sy*dy;
+    if(along<0||along>bestD) continue;
+    if(Math.abs(sx*dy-sy*dx)<0.3){best=b;bestD=along;}
+  }
+  if(best){
+    best.hp-=34; best.flash=0.15; G.hit=1; beep(950,0.05,'square',0.05);
+    if(best.hp<=0){best.alive=false; setMsg('Противник выбит!',1.2);}
+  }
+}
+
+// ---------- боты ----------
+function stepBot(b,tx,ty,dt,face){
+  const gx=Math.floor(tx), gy=Math.floor(ty);
+  if(b.pt<=0||!b.goal||b.goal.x!==gx||b.goal.y!==gy){
+    b.goal={x:gx,y:gy}; b.path=bfs(Math.floor(b.x),Math.floor(b.y),gx,gy); b.pt=1;
+  }
+  const wp=b.path[0]; if(!wp) return;
+  const dx=wp.x-b.x, dy=wp.y-b.y, d=Math.hypot(dx,dy);
+  if(d<0.12){b.path.shift();return;}
+  if(face) b.a=Math.atan2(dy,dx);
+  const s=Math.min(d,2.8*dt);
+  move(b,dx/d*s,dy/d*s,0.2);
+}
+function botsUpdate(dt){
+  for(const b of bots){
+    if(!b.alive) continue;
+    b.cd-=dt; b.pt-=dt; b.flash=Math.max(0,b.flash-dt);
+    const d=Math.hypot(P.x-b.x,P.y-b.y);
+    const sees=!P.dead&&d<20&&los(b.x,b.y,P.x,P.y);
+    if(sees) b.lk={x:P.x,y:P.y};
+    b.seen=sees?2.5:b.seen-dt;
+    if(b.seen>0){
+      const want=Math.atan2(b.lk.y-b.y,b.lk.x-b.x);
+      b.a=turnTo(b.a,want,dt*5);
+      b.react+=dt;
+      if(Math.hypot(b.lk.x-b.x,b.lk.y-b.y)>5) stepBot(b,b.lk.x,b.lk.y,dt,false);
+      if(sees&&b.react>0.35&&b.cd<=0&&Math.abs(ang(want-b.a))<0.25){
+        b.cd=1.4; sound('shot',0.3);
+        if(Math.random()<Math.max(0.1,0.4-d*0.02)) damagePlayer(10);
+      }
+    }else{
+      b.react=0;
+      const g=bomb.planted&&!bomb.defused?{x:bomb.x,y:bomb.y}:SITES[b.site];
+      stepBot(b,g.x,g.y,dt,true);
+      if(!b.path.length) b.a+=dt*0.6;
+    }
+  }
+}
+
+// ---------- бомба и конец раунда ----------
+function bombUpdate(dt){
+  if(!bomb.planted||bomb.defused) return;
+  bomb.timer-=dt; bomb.tick-=dt;
+  if(bomb.tick<=0){bomb.tick=1; beep(1100,0.04,'square',0.04);}
+  const near=bots.some(b=>b.alive&&Math.hypot(b.x-bomb.x,b.y-bomb.y)<1.6);
+  if(near){
+    bomb.defuse+=dt;
+    if(bomb.defuse>=7){bomb.defused=true; setMsg('Бомба обезврежена!',3);}
+  }
+}
+function endRound(w,why){
+  G.phase='end'; G.endT=3.5;
+  if(w==='T') G.tScore++; else G.ctScore++;
+  G.over=G.tScore>=6||G.ctScore>=6;
+  setMsg('Раунд за '+w+': '+why,3.5);
+}
+function checkEnd(){
+  if(!bots.some(b=>b.alive)) endRound('T','все CT выбиты');
+  else if(bomb.defused) endRound('CT','бомба обезврежена');
+  else if(bomb.planted&&bomb.timer<=0) endRound('T','бомба взорвалась');
+  else if(!bomb.planted&&P.dead) endRound('CT','террорист выбит');
+  else if(!bomb.planted&&G.roundT<=0) endRound('CT','время вышло');
+}
+function showOver(){
+  G.phase='over';
+  $('overTitle').textContent='Матч окончен';
+  $('overText').textContent='Победили '+(G.tScore>G.ctScore?'T':'CT')+'. Счёт '+G.tScore+' : '+G.ctScore;
+  $('over').classList.remove('hidden');
+  if(document.pointerLockElement) document.exitPointerLock();
+}
+
+// ---------- обновление ----------
+function update(dt){
+  G.t+=dt; G.hit=Math.max(0,G.hit-dt*4); G.dmg=Math.max(0,G.dmg-dt*1.5); G.muzzle=Math.max(0,G.muzzle-dt*12);
+  if(G.msgT>0) G.msgT-=dt;
+  P.cd-=dt; P.recoil=Math.max(0,P.recoil-dt*7); if(P.draw>0)P.draw=Math.max(0,P.draw-dt*2.5);
+  if(P.reload>0){
+    P.reload-=dt;
+    if(P.reload<=0){const n=Math.min(30-P.ammo,P.res);P.ammo+=n;P.res-=n;sound('click');}
+  }
+  P.a+=((keys.ArrowLeft?-1:0)+(keys.ArrowRight?1:0))*2.2*dt;
+  flyUpdate(dt);
+  if(G.phase==='freeze'){
+    G.freeze-=dt;
+    if(G.freeze<=0){G.phase='play'; setMsg('Закладывайте бомбу!',2);}
+  }
+  if(G.phase==='play'){
+    G.roundT-=dt;
+    if(!P.dead){playerMove(dt); if(G.firing)fire(); plantLogic(dt);}
+    botsUpdate(dt);
+    bombUpdate(dt);
+    checkEnd();
+  }
+  if(G.phase==='end'){
+    G.endT-=dt;
+    if(G.endT<=0){if(G.over)showOver(); else resetRound();}
+  }
+}
+
+// ---------- рендер ----------
+function wallColor(r){
+  const light=Math.max(0.3,1-r.dist/18)*(r.side?0.72:1);
+  const base=r.type===2?[150,100,52]:[222,190,140];
+  const fog=Math.min(1,Math.max(0,(r.dist-6)/16))*0.6;
+  const haze=[214,196,150];
+  return base.map((v,i)=>{const l=v*light;return l+(haze[i]-l)*fog;});
+}
+function shade(c,j){return 'rgb('+Math.min(255,c[0]*j|0)+','+Math.min(255,c[1]*j|0)+','+Math.min(255,c[2]*j|0)+')';}
+function hash(n){const s=Math.sin(n*127.1+311.7)*43758.5453;return s-Math.floor(s);}
+function drawGun(){
+  const s=Math.min(W,H)/700;
+  const sway=Math.sin(P.bob)*6*s*(P.reload>0?0:1);
+  const dip=P.reload>0?Math.sin(P.reload*Math.PI/1.8)*60*s:0;
+  const drawIn=P.draw>0?P.draw*160*s:0;
+  const x=W*0.56+sway, y=H*0.7+Math.abs(Math.cos(P.bob))*3*s+P.recoil*14*s+dip+drawIn;
+  const rx0=x+120*s, ry0=y+40*s;
+  ctx.save();
+  ctx.translate(rx0,ry0); ctx.rotate(-P.recoil*0.05); ctx.translate(-rx0,-ry0);
+  ctx.fillStyle='#0b0b0b'; ctx.fillRect(x-170*s,y+16*s,180*s,22*s);
+  ctx.fillStyle='#1e1e1e'; ctx.fillRect(x-40*s,y+6*s,150*s,34*s);
+  ctx.fillStyle='#343434'; ctx.fillRect(x-40*s,y+6*s,150*s,6*s);
+  ctx.fillStyle='#3a3a3a'; ctx.fillRect(x+20*s,y-4*s,40*s,8*s);
+  ctx.fillStyle='#4a4a4a'; ctx.fillRect(x+70*s,y+40*s,46*s,70*s);
+  ctx.fillStyle='#6b4a2a'; ctx.fillRect(x+30*s,y+40*s,80*s,110*s);
+  ctx.fillStyle='rgba(0,0,0,.35)'; for(let i=0;i<4;i++) ctx.fillRect(x+36*s,y+60*s+i*18*s,68*s,3*s);
+  ctx.restore();
+  if(G.muzzle>0){
+    const m=G.muzzle, fx=x-175*s, fy=y+27*s;
+    ctx.fillStyle='rgba(255,220,120,'+m*0.9+')';
+    ctx.beginPath(); ctx.moveTo(fx,fy); ctx.lineTo(fx-(40+Math.random()*30)*s,fy-(12+Math.random()*8)*s); ctx.lineTo(fx-(50+Math.random()*20)*s,fy); ctx.lineTo(fx-(40+Math.random()*30)*s,fy+(12+Math.random()*8)*s); ctx.closePath(); ctx.fill();
+    ctx.fillStyle='rgba(255,140,40,'+m*0.6+')';
+    ctx.beginPath(); ctx.arc(fx,fy,(12+Math.random()*6)*s,0,Math.PI*2); ctx.fill();
+  }
+}
+function drawMini(){
+  const S=mini.width/MW;
+  mc.clearRect(0,0,mini.width,mini.height);
+  for(let y=0;y<MH;y++)for(let x=0;x<MW;x++){
+    const v=tile(x,y); if(!v) continue;
+    mc.fillStyle=v===2?'#7a4f2a':'#c9a66b';
+    mc.fillRect(x*S,y*S,S,S);
+  }
+  mc.font='bold 12px Arial';
+  for(const k in SITES){
+    const s=SITES[k];
+    mc.strokeStyle='#ffd34d'; mc.lineWidth=1.5;
+    mc.beginPath(); mc.arc(s.x*S,s.y*S,s.r*S,0,Math.PI*2); mc.stroke();
+    mc.fillStyle='#ffd34d'; mc.fillText(k,s.x*S-4,s.y*S+4);
+  }
+  if(bomb.planted&&!bomb.defused){
+    mc.fillStyle=Math.floor(G.t*4)%2?'#ff3b30':'#8a1f1a';
+    mc.beginPath(); mc.arc(bomb.x*S,bomb.y*S,4,0,Math.PI*2); mc.fill();
+  }
+  mc.save(); mc.translate(P.x*S,P.y*S); mc.rotate(P.a);
+  mc.fillStyle=P.dead?'#888':'#4cff7a';
+  mc.beginPath(); mc.moveTo(7,0); mc.lineTo(-5,-5); mc.lineTo(-5,5); mc.closePath(); mc.fill();
+  mc.restore();
+}
+function render(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#3d6fb0'); g.addColorStop(0.5,'#e9d3a0');
+  g.addColorStop(0.5001,'#d4a86c'); g.addColorStop(1,'#6e4a28');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  if(!P) return;
+
+  const dx=Math.cos(P.a), dy=Math.sin(P.a), px=-dy*PLANE, py=dx*PLANE;
+  const zb=new Float32Array(W);
+  for(let x=0;x<W;x+=COL){
+    const cam=2*x/W-1, r=cast(P.x,P.y,dx+px*cam,dy+py*cam);
+    const lh=H/r.dist, wallTop=H/2+(P.alt-0.5)*H/r.dist;
+    const seg=r.dist<7?6:1, sh=lh/seg, col=wallColor(r);
+    const mort=r.type===2?(r.wx*4%1<0.05?0.7:1):(r.wx<0.025||r.wx>0.975?0.82:1);
+    for(let i=0;i<seg;i++){
+      const j=(0.9+0.2*hash(Math.floor(r.wx*8)+i*31+r.type*97+(r.side?7:0)))*mort;
+      ctx.fillStyle=shade(col,j);
+      ctx.fillRect(x,wallTop+i*sh,COL,sh+0.5);
+    }
+    zb.fill(r.dist,x,x+COL);
+  }
+
+  // спрайты: боты и бомба (сортировка дальние -> ближние)
+  const det=dx*py-px*dy;
+  const list=bots.filter(b=>b.alive).map(b=>({x:b.x,y:b.y,b}));
+  if(bomb.planted&&!bomb.defused) list.push({x:bomb.x,y:bomb.y,bomb:true});
+  const d2=s=>(s.x-P.x)**2+(s.y-P.y)**2;
+  list.sort((p,q)=>d2(q)-d2(p));
+  for(const s of list){
+    const sx=s.x-P.x, sy=s.y-P.y;
+    const depth=(py*sx-px*sy)/det, lat=(-dy*sx+dx*sy)/det;
+    if(depth<0.3) continue;
+    const cx=W/2*(1+lat/depth), sh=H/depth, bottom=H/2+(0.5+P.alt)*sh;
+    const h=s.bomb?sh*0.2:sh*0.9, w=s.bomb?h:h*0.42, top=bottom-h;
+    const x0=Math.max(0,Math.floor(cx-w/2)), x1=Math.min(W-1,Math.ceil(cx+w/2));
+    for(let x=x0;x<=x1;x++){
+      if(zb[x]<=depth) continue;
+      if(s.bomb){
+        ctx.fillStyle=Math.floor(G.t*4)%2?'#ff3b30':'#7a1d18';
+        ctx.fillRect(x,top,1,h);
+      }else{
+        const t=(x-cx)/(w/2), fl=s.b.flash>0;
+        ctx.fillStyle=fl?'#ffffff':'#2d5bbf';
+        ctx.fillRect(x,top+h*0.3,1,bottom-top-h*0.3);
+        if(Math.abs(t)<0.6){ctx.fillStyle=fl?'#ffffff':'#e0b58a'; ctx.fillRect(x,top,1,h*0.2);}
+      }
+    }
+  }
+
+  drawGun();
+
+  const vg=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*0.35,W/2,H/2,Math.max(W,H)*0.72);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(20,10,0,0.55)');
+  ctx.fillStyle=vg; ctx.fillRect(0,0,W,H);
+  const cx=W/2, cy=H/2, gap=5+P.recoil*12+(G.muzzle>0?2:0);
+  ctx.strokeStyle='rgba(255,255,255,.9)'; ctx.lineWidth=2; ctx.beginPath();
+  ctx.moveTo(cx-gap-7,cy);ctx.lineTo(cx-gap,cy);ctx.moveTo(cx+gap,cy);ctx.lineTo(cx+gap+7,cy);
+  ctx.moveTo(cx,cy-gap-7);ctx.lineTo(cx,cy-gap);ctx.moveTo(cx,cy+gap);ctx.lineTo(cx,cy+gap+7);
+  ctx.stroke();
+  if(G.hit>0){
+    ctx.strokeStyle='rgba(255,70,70,'+G.hit+')'; ctx.beginPath();
+    for(const [sx,sy] of [[1,1],[1,-1],[-1,1],[-1,-1]]){ctx.moveTo(cx+sx*8,cy+sy*8);ctx.lineTo(cx+sx*14,cy+sy*14);}
+    ctx.stroke();
+  }
+  drawMini();
+}
+
+function hud(){
+  if(!P) return;
+  const m=Math.max(0,Math.ceil(G.roundT));
+  $('score').textContent='T '+G.tScore+' : '+G.ctScore+' CT';
+  $('timer').textContent=Math.floor(m/60)+':'+String(m%60).padStart(2,'0');
+  $('bomb').textContent=bomb.planted?(bomb.defused?'Бомба обезврежена':'Бомба на сайте '+bomb.site+': '+Math.ceil(bomb.timer)+' с'):'';
+  $('hp').textContent='HP '+P.hp+'   Топливо '+Math.round(P.fuel)+(P.alt>0.05?'   Высота '+P.alt.toFixed(1):'');
+  $('hp').style.color=P.hp<30?'#ff5a5a':'#fff';
+  $('ammo').textContent=P.reload>0?'Перезарядка…':P.ammo+' / '+P.res;
+  let pv=0;
+  if(G.plantProg>0) pv=G.plantProg;
+  else if(bomb.planted&&!bomb.defused&&bomb.defuse>0) pv=bomb.defuse/7;
+  $('prog').style.display=pv>0?'block':'none';
+  $('progbar').style.width=pv*100+'%';
+  let text='';
+  if(G.phase==='freeze') text='Старт через '+Math.ceil(G.freeze);
+  else if(G.msgT>0) text=G.msg;
+  else if(P.dead) text='Вы погибли — ждите конца раунда';
+  else if(G.phase==='play'&&!bomb.planted&&nearSite(P.x,P.y)) text='Удерживайте E, чтобы заложить бомбу';
+  $('msg').textContent=text;
+  $('dmg').style.opacity=G.dmg;
+}
+
+// ---------- цикл ----------
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  if(P&&G.phase!=='start'&&G.phase!=='over'&&!G.paused) update(dt);
+  render(); hud();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
